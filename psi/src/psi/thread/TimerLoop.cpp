@@ -17,6 +17,9 @@
     } while (0)
 #define LOG_ERROR(x) LOG_INFO(x)
 #define LOG_ERROR_STATIC(x) LOG_INFO(x)
+#define LOG_TRACE(x)                                                                                                   \
+    do {                                                                                                               \
+    } while (0)
 #endif
 
 namespace psi::thread {
@@ -55,10 +58,13 @@ void TimerLoop::onThreadUpdate()
 void TimerLoop::interrupt()
 {
     if (m_isActive) {
-        m_timersPlan.clear();
-        m_queue.clear();
-        m_isActive = false;
-
+        {
+            // The timer thread reads these under the lock; the flag too, so its wait cannot miss it.
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_timersPlan.clear();
+            m_queue.clear();
+            m_isActive = false;
+        }
         m_condition.notify_all();
     }
 
@@ -80,7 +86,7 @@ void TimerLoop::addTimer(std::shared_ptr<Timer> timer, int milliseconds)
         return;
     }
 
-    auto tp = std::chrono::high_resolution_clock::now();
+    auto tp = std::chrono::steady_clock::now();
     tp += std::chrono::milliseconds(milliseconds);
 
     const bool wasEmpty = m_queue.empty();
@@ -126,14 +132,19 @@ void TimerLoop::restartTimer(size_t id)
         return;
     }
 
-    auto newTp = std::chrono::high_resolution_clock::now();
+    auto newTp = std::chrono::steady_clock::now();
     newTp += std::chrono::milliseconds((*itr3)->m_length);
 
-    const auto newId = (*itr3)->m_timerId;
-    m_queue[newTp].emplace_back(*itr3);
-    m_queue.erase(itr2);
+    // Move only this timer: other timers due at the same time point stay in their bucket
+    // (erasing the whole bucket used to drop them silently).
+    auto timer = std::move(*itr3);
+    timers.erase(itr3);
+    if (timers.empty()) {
+        m_queue.erase(itr2);
+    }
+    m_queue[newTp].emplace_back(timer);
 
-    m_timersPlan[newId] = newTp;
+    itr->second = newTp;
 
     if (m_nextExecutionTime == tp) {
         m_tempExecutionTime = m_queue.begin()->first;
@@ -205,14 +216,14 @@ void TimerLoop::trigger()
         return;
     }
 
-    auto curTime = std::chrono::high_resolution_clock::now();
+    auto curTime = std::chrono::steady_clock::now();
     if (curTime < m_nextExecutionTime) {
         return;
     }
 
     auto itr = m_queue.begin();
-    LOG_INFO("[" << itr->first.time_since_epoch().count() << "] timers.size():" << itr->second.size());
-    auto timers = itr->second;
+    LOG_TRACE("[" << itr->first.time_since_epoch().count() << "] timers.size():" << itr->second.size());
+    auto timers = std::move(itr->second);
     m_queue.erase(itr);
     if (!m_queue.empty()) {
         itr = m_queue.begin();

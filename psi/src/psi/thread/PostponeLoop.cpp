@@ -52,7 +52,11 @@ void PostponeLoop::onThreadUpdate()
 void PostponeLoop::interrupt()
 {
     if (m_isActive) {
-        m_isActive = false;
+        {
+            // Under the lock, so the worker between its predicate check and its wait cannot miss it.
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_isActive = false;
+        }
         m_condition.notify_all();
     }
 
@@ -79,7 +83,7 @@ void PostponeLoop::invoke(Func &&fn, const TimePoint &tp)
         m_condition.notify_one();
     }
 
-    m_queue[tp].emplace_back(fn);
+    m_queue[tp].emplace_back(std::move(fn));
 }
 
 void PostponeLoop::trigger()
@@ -105,7 +109,7 @@ void PostponeLoop::trigger()
     }
 
     auto itr = m_queue.begin();
-    auto calls = itr->second;
+    auto calls = std::move(itr->second);
     m_queue.erase(itr);
     if (!m_queue.empty()) {
         itr = m_queue.begin();
@@ -114,7 +118,7 @@ void PostponeLoop::trigger()
 
     lock.unlock();
 
-    for (auto fn : calls) {
+    for (auto &fn : calls) {
         fn();
     }
 }

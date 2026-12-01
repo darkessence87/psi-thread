@@ -24,7 +24,8 @@ class ThreadPoolQueued : public ILoop
 
         void run();
         void invoke(Func &&);
-        void trigger();
+        /// @brief Run one queued task; @c false if there was none (after waiting while active).
+        bool trigger();
         void interrupt();
         void interruptImmediately();
         bool isRunning();
@@ -41,11 +42,11 @@ class ThreadPoolQueued : public ILoop
         SimpleThread &operator=(const SimpleThread &) = delete;
 
     private:
-        std::mutex m_mutex;
+        mutable std::mutex m_mutex;
         std::condition_variable m_condition;
         std::queue<Func> m_queue;
-        bool m_isActive;
-        bool m_interruptImmediately;
+        std::atomic<bool> m_isActive;
+        std::atomic<bool> m_interruptImmediately;
         std::thread m_thread;
         OnCrashEvent m_onCrashEvent;
 

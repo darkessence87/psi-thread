@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -33,7 +34,7 @@ private:
     TimePoint m_nextExecutionTime;
     std::map<TimePoint, std::vector<Func>> m_queue;
 
-    bool m_isActive;
+    std::atomic<bool> m_isActive;
     std::mutex m_mutex;
     std::condition_variable m_condition;
     std::thread m_thread;

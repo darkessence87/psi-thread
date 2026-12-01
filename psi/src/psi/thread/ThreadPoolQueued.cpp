@@ -43,7 +43,11 @@ void ThreadPoolQueued::SimpleThread::run()
 void ThreadPoolQueued::SimpleThread::interrupt()
 {
     if (m_isActive) {
-        m_isActive = false;
+        {
+            // Under the lock, so the worker between its predicate check and its wait cannot miss it.
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_isActive = false;
+        }
         m_condition.notify_all();
     }
 
@@ -70,6 +74,7 @@ bool ThreadPoolQueued::SimpleThread::isRunning()
 
 size_t ThreadPoolQueued::SimpleThread::getWorkload() const
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     return m_queue.size();
 }
 
@@ -79,8 +84,11 @@ void ThreadPoolQueued::SimpleThread::invoke(Func &&fn)
         return;
     }
 
-    std::unique_lock<std::mutex> lock(m_mutex);
-    m_queue.emplace(fn);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_queue.emplace(std::move(fn));
+    }
+    // Outside the lock: the woken worker does not have to wait for it.
     m_condition.notify_one();
 }
 
@@ -98,8 +106,8 @@ void ThreadPoolQueued::SimpleThread::onThreadUpdate()
             trigger();
         }
 
-        while (!m_interruptImmediately && !m_queue.empty()) {
-            trigger();
+        // Drain what is left (trigger() checks the queue under the lock).
+        while (!m_interruptImmediately && trigger()) {
         }
     });
 
@@ -113,21 +121,22 @@ ThreadPoolQueued::SimpleThread::OnCrashEvent::Interface &ThreadPoolQueued::Simpl
     return m_onCrashEvent;
 }
 
-void ThreadPoolQueued::SimpleThread::trigger()
+bool ThreadPoolQueued::SimpleThread::trigger()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_condition.wait(lock, [this]() { return !m_queue.empty() || !m_isActive; });
 
     if (m_queue.empty()) {
-        return;
+        return false;
     }
 
-    auto fn = m_queue.front();
+    auto fn = std::move(m_queue.front());
     m_queue.pop();
 
     lock.unlock();
 
     fn();
+    return true;
 }
 
 ThreadPoolQueued::ThreadPoolQueued(uint8_t numberOfThreads)
@@ -159,10 +168,16 @@ void ThreadPoolQueued::run()
                 return;
             }
 
-            auto &q = m_threads[i]->m_queue;
+            // Take the crashed thread's queue under its lock, then hand the tasks to the others.
+            std::queue<Func> q;
+            {
+                auto &crashed = *m_threads[i];
+                std::lock_guard<std::mutex> lock(crashed.m_mutex);
+                q.swap(crashed.m_queue);
+            }
             LOG_INFO("Redirecting remaining queue size: " << q.size());
             while (!q.empty()) {
-                auto fn = q.front();
+                auto fn = std::move(q.front());
                 q.pop();
                 invoke(std::move(fn));
             }

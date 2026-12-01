@@ -59,7 +59,11 @@ void ThreadPool::join()
 void ThreadPool::interrupt()
 {
     if (m_isActive) {
-        m_isActive = false;
+        {
+            // Under the lock, so a worker between its predicate check and its wait cannot miss it.
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_isActive = false;
+        }
         m_condition.notify_all();
     }
 
@@ -86,8 +90,8 @@ void ThreadPool::onThreadUpdate()
             trigger();
         }
 
-        while (!m_interruptImmediately && !m_queue.empty()) {
-            trigger();
+        // Drain what is left (trigger() checks the queue under the lock).
+        while (!m_interruptImmediately && trigger()) {
         }
     };
 
@@ -113,6 +117,7 @@ void ThreadPool::onThreadUpdate()
 
 size_t ThreadPool::getWorkload() const
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     return m_queue.size();
 }
 
@@ -122,9 +127,11 @@ void ThreadPool::invoke(Func &&fn)
         return;
     }
 
-    std::unique_lock<std::mutex> lock(m_mutex);
-
-    m_queue.emplace(std::forward<Func>(fn));
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_queue.emplace(std::move(fn));
+    }
+    // Outside the lock: the woken worker does not have to wait for it.
     m_condition.notify_one();
 }
 
@@ -133,7 +140,7 @@ bool ThreadPool::isRunning()
     return m_isActive;
 }
 
-void ThreadPool::trigger()
+bool ThreadPool::trigger()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
 
@@ -142,15 +149,16 @@ void ThreadPool::trigger()
     }
 
     if (m_queue.empty()) {
-        return;
+        return false;
     }
 
-    auto fn = m_queue.front();
+    auto fn = std::move(m_queue.front());
     m_queue.pop();
 
     lock.unlock();
 
     fn();
+    return true;
 }
 
 } // namespace psi::thread

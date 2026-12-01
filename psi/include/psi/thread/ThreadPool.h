@@ -29,16 +29,17 @@ public: /// implements ILoop
     void join() override;
 
 private:
-    void trigger();
+    /// @brief Run one queued task; @c false if there was none (after waiting while active).
+    bool trigger();
     void onThreadUpdate();
 
 private:
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
     std::condition_variable m_condition;
     std::vector<std::thread> m_threads;
     std::queue<Func> m_queue;
-    bool m_isActive;
-    bool m_interruptImmediately;
+    std::atomic<bool> m_isActive;
+    std::atomic<bool> m_interruptImmediately;
     uint8_t m_maxNumberOfThreads;
     std::atomic<uint8_t> m_aliveThreads = 0;
     std::map<std::thread::id, comm::Subscription> m_onCrashSubs;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -16,7 +17,8 @@ namespace psi::thread {
 class TimerLoop
 {
     using Func = std::function<void()>;
-    using TimePoint = std::chrono::time_point<std::chrono::high_resolution_clock>;
+    // Monotonic: libstdc++ high_resolution_clock is the system clock, which jumps with clock changes.
+    using TimePoint = std::chrono::time_point<std::chrono::steady_clock>;
 
 public:
     TimerLoop();
@@ -39,7 +41,7 @@ private:
     std::map<TimePoint, std::vector<std::shared_ptr<Timer>>> m_queue;
     std::map<size_t, TimePoint> m_timersPlan;
 
-    bool m_isActive;
+    std::atomic<bool> m_isActive;
     std::mutex m_mutex;
     std::condition_variable m_condition;
     std::thread m_thread;
