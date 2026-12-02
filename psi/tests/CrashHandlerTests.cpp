@@ -76,8 +76,12 @@ TEST(CrashHandler_Tests, event_fires_on_divide_by_zero)
 {
     Fixture f;
     f.handler.invoke([] {
+        // Both operands volatile: with a constant 1 as dividend an optimizer may replace the
+        // division (1/x is 0 unless x is +-1, and x == 0 is UB) by compare + cmov, so no
+        // divide instruction runs and nothing traps (clang-cl /O2 does exactly that).
+        volatile int a = 1;
         volatile int x = 0;
-        volatile int y = 1 / x;
+        volatile int y = a / x;
         (void)y;
     });
     EXPECT_TRUE(f.fired);
