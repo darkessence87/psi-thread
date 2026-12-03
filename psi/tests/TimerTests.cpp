@@ -5,6 +5,7 @@
 #include "psi/thread/TimerLoop.h"
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -655,4 +656,27 @@ TEST(Timer_Tests, TimerLoop_CrashingCallbackStopsTheLoop)
     // the crash is reported by the loop's CrashHandler and ends its thread
     EXPECT_FALSE(loop.isRunning());
     loop.interrupt(); // must not hang
+}
+
+// A timer due earlier than the one the loop is waiting for must wake the loop up: it used to
+// fire only when the earlier-scheduled (later) timer came due, because the wake-up was inside a
+// branch that could never be taken.
+TEST(Timer_Tests, AddTimer_EarlierThanQueueHead_FiresOnTime)
+{
+    TimerLoop loop;
+    auto slow = std::make_shared<Timer>(1u, loop);
+    auto fast = std::make_shared<Timer>(2u, loop);
+
+    const auto start = std::chrono::steady_clock::now();
+    std::atomic<long long> fastAtMs{-1};
+    slow->start(500, []() {});
+    std::this_thread::sleep_for(std::chrono::milliseconds(20)); // the loop now waits for 500 ms
+    fast->start(50, [&]() {
+        fastAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    EXPECT_TRUE(fastAtMs.load() >= 0);   // fired at all within 250 ms
+    EXPECT_TRUE(fastAtMs.load() < 200);  // ~70 ms expected; the bug made it ~500 ms
+    slow->stop();
 }

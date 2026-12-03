@@ -89,12 +89,15 @@ void TimerLoop::addTimer(std::shared_ptr<Timer> timer, int milliseconds)
     auto tp = std::chrono::steady_clock::now();
     tp += std::chrono::milliseconds(milliseconds);
 
+    // Compare with the head *before* inserting: after the insert begin() is never later than tp,
+    // so an earlier timer never woke the loop and fired only when the old head came due.
     const bool wasEmpty = m_queue.empty();
+    const bool isNewHead = wasEmpty || tp < m_queue.begin()->first;
 
     m_queue[tp].emplace_back(timer);
     m_timersPlan[timer->m_timerId] = tp;
 
-    if (wasEmpty || tp < m_queue.begin()->first) {
+    if (isNewHead) {
         if (wasEmpty) {
             m_tempExecutionTime = tp.max();
             m_nextExecutionTime = tp;
