@@ -4,6 +4,12 @@
 #include "psi/thread/Timer.h"
 #include "psi/thread/TimerLoop.h"
 
+#include <atomic>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
 using namespace psi::thread;
 using namespace psi::test;
 
@@ -602,4 +608,51 @@ TEST(Timer_Tests, MultipleTimers_RemoveWhileRunning)
 
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     EXPECT_FALSE(test.m_timer2->isRunning());
+}
+
+TEST(Timer_Tests, PeriodicTimer_FiresRepeatedlyUntilStopped)
+{
+    TimerLoop loop;
+    auto timer = std::make_shared<Timer>(1u, loop);
+
+    std::atomic<int> fired{0};
+    timer->startPeriodic(20, [&fired]() { ++fired; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(230));
+    timer->stop();
+    const int atStop = fired.load();
+
+    EXPECT_TRUE(atStop >= 5);  // ~11 expected in 230 ms; a slow machine still gets a few
+    EXPECT_TRUE(atStop <= 12); // not more than the period allows
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    EXPECT_EQ(fired.load(), atStop); // nothing after stop()
+}
+
+TEST(Timer_Tests, AddTimer_EarlierThanQueueHead_ReordersWakeup)
+{
+    TimerLoop loop;
+    auto slow = std::make_shared<Timer>(1u, loop);
+    auto fast = std::make_shared<Timer>(2u, loop);
+
+    std::vector<int> order;
+    std::mutex mtx;
+    slow->start(300, [&]() { std::lock_guard<std::mutex> l(mtx); order.push_back(1); });
+    // the loop is now waiting for the 300 ms timer; a timer due earlier must wake it up and
+    // fire first
+    fast->start(50, [&]() { std::lock_guard<std::mutex> l(mtx); order.push_back(2); });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(450));
+    std::lock_guard<std::mutex> l(mtx);
+    EXPECT_EQ(order, (std::vector<int>{2, 1}));
+}
+
+TEST(Timer_Tests, TimerLoop_CrashingCallbackStopsTheLoop)
+{
+    TimerLoop loop;
+    auto timer = std::make_shared<Timer>(1u, loop);
+    timer->start(10, []() { throw std::runtime_error("timer boom"); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+    // the crash is reported by the loop's CrashHandler and ends its thread
+    EXPECT_FALSE(loop.isRunning());
+    loop.interrupt(); // must not hang
 }

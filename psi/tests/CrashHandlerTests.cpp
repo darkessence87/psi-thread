@@ -4,6 +4,7 @@
 #include "psi/thread/CrashHandler.h"
 #include "psi/comm/Subscription.h"
 
+#include <stdexcept>
 #include <string>
 
 using namespace psi::thread;
@@ -99,3 +100,15 @@ TEST(CrashHandler_Tests, stacktrace_not_empty_on_access_violation)
     EXPECT_FALSE(f.stacktrace.empty());
 }
 #endif
+
+TEST(CrashHandler_Tests, stacktrace_captured_for_cpp_exception)
+{
+    // On Windows a C++ exception carries no CPU context, so the stack is walked instead; the
+    // trace must still name frames (it used to stay at the "No stacktrace" placeholder).
+    Fixture f;
+    f.handler.invoke([] { throw std::runtime_error("traced_boom"); });
+    EXPECT_TRUE(f.fired);
+    EXPECT_FALSE(f.stacktrace.empty());
+    EXPECT_TRUE(f.stacktrace != "No stacktrace");
+    EXPECT_TRUE(f.stacktrace.find('[') != std::string::npos); // "[0] frame..." lines
+}

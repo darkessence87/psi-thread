@@ -147,6 +147,10 @@ void CrashHandler::handleException([[maybe_unused]] std::string &st)
     }
 
     st = ss.str();
+#elif _WIN32
+    // C++ exceptions carry no CONTEXT: walk the current stack instead. (This path used to leave
+    // st at "No stacktrace"; createStacktrace() was only used by the UBSan handler.)
+    st = createStacktrace();
 #endif
 }
 

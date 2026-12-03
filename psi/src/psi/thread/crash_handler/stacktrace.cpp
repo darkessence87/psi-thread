@@ -19,54 +19,6 @@
 
 namespace psi::thread {
 
-#ifdef _WIN32
-class symbol
-{
-    IMAGEHLP_SYMBOL64 *sym;
-    const uint32_t maxNameLen = 1024u;
-
-public:
-    symbol(HANDLE process, DWORD64 address)
-    {
-        const size_t sz = sizeof(IMAGEHLP_SYMBOL64) + maxNameLen;
-        sym = static_cast<IMAGEHLP_SYMBOL64 *>(malloc(sz));
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
-        std::memset(reinterpret_cast<uint8_t *>(sym), uint8_t('\0'), sz);
-#pragma clang diagnostic pop
-        sym->SizeOfStruct = sizeof(*sym);
-        sym->MaxNameLength = maxNameLen;
-        DWORD64 displacement;
-        SymGetSymFromAddr64(process, address, &displacement, sym);
-    }
-
-    ~symbol()
-    {
-        free(sym);
-    }
-
-    std::string name()
-    {
-        return std::string(sym->Name);
-    }
-
-    std::string unDecoratedNme()
-    {
-        if (*sym->Name == '\0') {
-            return "Unknown";
-        }
-
-        std::vector<char> undName(maxNameLen);
-        DWORD len = UnDecorateSymbolName(sym->Name, undName.data(), static_cast<DWORD>(undName.size()), UNDNAME_COMPLETE);
-        if (len == 0) {
-            return sym->Name;
-        }
-
-        return std::string(undName.data(), len);
-    }
-};
-#endif // _WIN32
-
 std::string createStacktrace()
 {
 #ifdef _WIN32
