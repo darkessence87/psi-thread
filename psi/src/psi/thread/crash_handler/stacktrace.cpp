@@ -30,17 +30,30 @@ std::string createStacktrace()
     constexpr USHORT MAX_FRAMES = 64;
     std::array<void *, MAX_FRAMES> frames;
 
-    USHORT count = CaptureStackBackTrace(3, MAX_FRAMES, frames.data(), nullptr);
-    if (count == 0) {
+    // The first frames are this function, the crash handler and its catch block.
+    constexpr USHORT HANDLER_FRAMES = 3;
+
+    const USHORT captured = CaptureStackBackTrace(0, MAX_FRAMES, frames.data(), nullptr);
+    if (captured == 0) {
         return "No stacktrace";
     }
+
+    // The walk can stop at the catch block: under ASan in release builds the exception
+    // dispatch frames above it cannot be unwound. Then keep what was found (the handler
+    // frames) instead of dropping everything, and say that the trace is cut short.
+    const bool truncated = captured <= HANDLER_FRAMES;
+    const USHORT first = truncated ? 0 : HANDLER_FRAMES;
+    const USHORT count = static_cast<USHORT>(captured - first);
 
     dbg.symInitialize();
 
     std::ostringstream out;
+    if (truncated) {
+        out << "(stack walk stopped at the exception handler; the throwing frames are not available)\n";
+    }
 
     for (USHORT i = 0; i < count; ++i) {
-        DWORD64 addr = reinterpret_cast<DWORD64>(frames[i]);
+        DWORD64 addr = reinterpret_cast<DWORD64>(frames[first + i]);
 
         char buffer[sizeof(SYMBOL_INFO) + 1024];
         auto *sym = reinterpret_cast<SYMBOL_INFO *>(buffer);
