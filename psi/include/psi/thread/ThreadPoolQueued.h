@@ -14,6 +14,12 @@
 
 namespace psi::thread {
 
+/**
+ * @brief Threads with a queue each: tasks are dealt to the threads in turn.
+ *
+ * A task waits for the tasks dealt to its thread before it, also while other threads are free.
+ * See ILoop for what run(), invoke(), interrupt(), interruptImmediately() and join() promise.
+ */
 class ThreadPoolQueued : public ILoop
 {
     class SimpleThread final

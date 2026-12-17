@@ -13,6 +13,11 @@
 
 namespace psi::thread {
 
+/**
+ * @brief Threads that take tasks from one queue: a task runs on whichever thread is free first.
+ *
+ * See ILoop for what run(), invoke(), interrupt(), interruptImmediately() and join() promise.
+ */
 class ThreadPool : public ILoop
 {
 public:
