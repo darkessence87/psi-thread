@@ -2,6 +2,8 @@
 
 #include "psi/thread/CrashHandler.h"
 
+#include "Spin.h"
+
 #ifdef PSI_LOGGER
 #include "psi/logger/Logger.h"
 #else
@@ -19,7 +21,8 @@
 namespace psi::thread {
 
 ThreadPool::ThreadPool(uint8_t numberOfThreads)
-    : m_isActive(false)
+    : m_idleSpinUs(detail::DEFAULT_IDLE_SPIN_US)
+    , m_isActive(false)
     , m_interruptImmediately(false)
     , m_maxNumberOfThreads(numberOfThreads)
 {
@@ -127,12 +130,24 @@ void ThreadPool::invoke(Func &&fn)
         return;
     }
 
+    bool wake;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_queue.emplace(std::move(fn));
+        m_pending.fetch_add(1, std::memory_order_relaxed);
+        // A thread that looks for work awake takes the task without being woken; waking a
+        // sleeping one is a system call, which used to be paid for every task.
+        wake = m_sleepers > 0 && m_spinners == 0;
     }
     // Outside the lock: the woken worker does not have to wait for it.
-    m_condition.notify_one();
+    if (wake) {
+        m_condition.notify_one();
+    }
+}
+
+void ThreadPool::setIdleSpin(std::chrono::microseconds spin)
+{
+    m_idleSpinUs.store(spin.count() > 0 ? spin.count() : 0);
 }
 
 bool ThreadPool::isRunning()
@@ -144,8 +159,23 @@ bool ThreadPool::trigger()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
 
-    if (m_aliveThreads) {
-        m_condition.wait(lock, [this]() { return !m_queue.empty() || !m_isActive; });
+    if (m_queue.empty() && m_isActive) {
+        // Look for work awake for a moment: the next task then needs no wake-up.
+        const int64_t spin = m_idleSpinUs.load(std::memory_order_relaxed);
+        if (spin > 0) {
+            ++m_spinners;
+            lock.unlock();
+            detail::spinUntil(
+                [this]() { return m_pending.load(std::memory_order_relaxed) > 0 || !m_isActive.load(std::memory_order_relaxed); },
+                spin);
+            lock.lock();
+            --m_spinners;
+        }
+        if (m_queue.empty() && m_isActive) {
+            ++m_sleepers;
+            m_condition.wait(lock, [this]() { return !m_queue.empty() || !m_isActive; });
+            --m_sleepers;
+        }
     }
 
     if (m_queue.empty()) {
@@ -154,8 +184,14 @@ bool ThreadPool::trigger()
 
     auto fn = std::move(m_queue.front());
     m_queue.pop();
+    m_pending.fetch_sub(1, std::memory_order_relaxed);
+    // More tasks than awake threads: pass the wake-up on, so no task waits behind this one.
+    const bool wakeNext = !m_queue.empty() && m_sleepers > 0 && m_spinners == 0;
 
     lock.unlock();
+    if (wakeNext) {
+        m_condition.notify_one();
+    }
 
     fn();
     return true;

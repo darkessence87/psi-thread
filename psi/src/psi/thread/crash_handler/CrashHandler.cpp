@@ -13,6 +13,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <signal.h>
 #include <sstream>
 #include <string>
@@ -114,14 +115,23 @@ static void invokeC(CrashHandler::Func &&fn, std::string &error, std::string &st
 CrashHandler::CrashHandler()
 {
 #ifdef __linux__
-    struct rlimit core_limits;
-    core_limits.rlim_cur = core_limits.rlim_max = RLIM_INFINITY;
-    setrlimit(RLIMIT_CORE, &core_limits);
+    // Once per process: both are settings of the process or of the whole system, and the second
+    // one starts a program. This used to run for every thread of every pool and loop.
+    static std::once_flag once;
+    std::call_once(once, []() {
+        struct rlimit core_limits;
+        core_limits.rlim_cur = core_limits.rlim_max = RLIM_INFINITY;
+        setrlimit(RLIMIT_CORE, &core_limits);
 
-    const std::string cmd("sysctl -w kernel.core_pattern=");
-    const std::string folder(CRASHDUMPS_DIR);
-    const std::string fileName("core-%e.%p.%h.%t");
-    executeCommand(cmd + folder + "/" + fileName);
+        const std::string cmd("sysctl -w kernel.core_pattern=");
+        const std::string folder(CRASHDUMPS_DIR);
+        const std::string fileName("core-%e.%p.%h.%t");
+        try {
+            // Needs root; without it the pattern of the system stays, which is not an error.
+            executeCommand(cmd + folder + "/" + fileName + " 2>/dev/null");
+        } catch (...) {
+        }
+    });
 #elif _WIN32
     dbg_helper::instance();
 #endif

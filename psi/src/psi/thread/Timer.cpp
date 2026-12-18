@@ -78,12 +78,12 @@ void Timer::stop()
     m_length = 0;
 }
 
-void Timer::invoke()
+void Timer::invoke(std::chrono::steady_clock::time_point due)
 {
     if (m_isActive && m_function) {
         //LOG_TRACE("Call timer:" << m_timerId);
         if (m_isPeriodic) {
-            m_loop.addTimer(shared_from_this(), m_length);
+            m_loop.addNextTick(shared_from_this(), due, m_length);
         } else {
             m_isActive = false;
         }

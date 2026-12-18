@@ -2,6 +2,8 @@
 #include "psi/thread/PostponeLoop.h"
 #include "psi/thread/CrashHandler.h"
 
+#include "TimedWaiter.h"
+
 #ifdef PSI_LOGGER
 #include "psi/logger/Logger.h"
 #else
@@ -20,6 +22,7 @@ namespace psi::thread {
 
 PostponeLoop::PostponeLoop()
     : m_isActive(true)
+    , m_waiter(std::make_unique<detail::TimedWaiter>())
     , m_thread(std::bind(&PostponeLoop::onThreadUpdate, this))
 {
 }
@@ -52,12 +55,10 @@ void PostponeLoop::onThreadUpdate()
 void PostponeLoop::interrupt()
 {
     if (m_isActive) {
-        {
-            // Under the lock, so the worker between its predicate check and its wait cannot miss it.
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_isActive = false;
-        }
-        m_condition.notify_all();
+        // Under the lock, so the worker between its check and its wait cannot miss it.
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_isActive = false;
+        m_waiter->notify();
     }
 
     if (m_thread.joinable()) {
@@ -76,45 +77,43 @@ void PostponeLoop::invoke(Func &&fn, const TimePoint &tp)
         return;
     }
 
+    // On the monotonic clock: high_resolution_clock is the system clock in libstdc++, and a
+    // change of the system time used to move every postponed call with it.
+    const auto when = std::chrono::steady_clock::now()
+                      + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                          tp - std::chrono::high_resolution_clock::now());
+
     std::unique_lock<std::mutex> lock(m_mutex);
 
-    if (m_queue.empty() || tp < m_nextExecutionTime) {
-        m_nextExecutionTime = tp;
-        m_condition.notify_one();
+    // The thread sleeps until the head of the queue: only an earlier call changes its plan.
+    const bool isNewHead = m_queue.empty() || when < m_queue.begin()->first;
+    m_queue[when].emplace_back(std::move(fn));
+    if (isNewHead) {
+        m_waiter->notify();
     }
-
-    m_queue[tp].emplace_back(std::move(fn));
 }
 
 void PostponeLoop::trigger()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
 
-    if (m_queue.empty()) {
-        m_condition.wait(lock, [this]() { return !m_queue.empty() || !m_isActive; });
-    } else {
-        m_condition.wait_until(lock, m_nextExecutionTime, [this]() {
-            auto curTime = std::chrono::high_resolution_clock::now();
-            return curTime > m_nextExecutionTime || !m_isActive;
-        });
-    }
-
-    if (m_queue.empty()) {
+    if (!m_isActive) {
         return;
     }
 
-    auto curTime = std::chrono::high_resolution_clock::now();
-    if (curTime < m_nextExecutionTime) {
-        return;
+    if (m_queue.empty()) {
+        m_waiter->wait(lock);
+        return; // look again: the plan has changed
     }
 
     auto itr = m_queue.begin();
+    if (std::chrono::steady_clock::now() < itr->first) {
+        m_waiter->waitUntil(lock, itr->first);
+        return; // look again: it is time, or the plan has changed
+    }
+
     auto calls = std::move(itr->second);
     m_queue.erase(itr);
-    if (!m_queue.empty()) {
-        itr = m_queue.begin();
-        m_nextExecutionTime = itr->first;
-    }
 
     lock.unlock();
 

@@ -4,6 +4,7 @@
 #include "psi/thread/Timer.h"
 #include "psi/thread/TimerLoop.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -679,4 +680,76 @@ TEST(Timer_Tests, AddTimer_EarlierThanQueueHead_FiresOnTime)
     EXPECT_TRUE(fastAtMs.load() >= 0);   // fired at all within 250 ms
     EXPECT_TRUE(fastAtMs.load() < 200);  // ~70 ms expected; the bug made it ~500 ms
     slow->stop();
+}
+
+// A timer fired up to 15 ms late on Windows: the wait was as coarse as the system tick.
+TEST(Timer_Tests, Timer_FiresCloseToItsTime)
+{
+    TimerLoop loop;
+    std::vector<double> lateMs;
+    for (size_t i = 0; i < 15; ++i) {
+        auto timer = std::make_shared<Timer>(i + 1, loop);
+        std::atomic<int64_t> firedNs{0};
+        const auto start = std::chrono::steady_clock::now();
+        timer->start(20, [&firedNs, start]() {
+            firedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+        });
+        for (int w = 0; w < 2000 && !firedNs.load(); ++w) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(firedNs.load() != 0);
+        lateMs.push_back(static_cast<double>(firedNs.load()) / 1e6 - 20.0);
+        timer->stop();
+    }
+    std::sort(lateMs.begin(), lateMs.end());
+    EXPECT_TRUE(lateMs.front() > -0.5);           // never early
+    EXPECT_TRUE(lateMs[lateMs.size() / 2] < 5.0); // the typical one: was 10 to 15 ms on Windows
+}
+
+// Every tick was planned from the time the one before was handled: the period grew by the
+// wake-up time of each tick (10 ms became 15.5 ms on Windows).
+TEST(Timer_Tests, PeriodicTimer_KeepsItsPeriod)
+{
+    TimerLoop loop;
+    auto timer = std::make_shared<Timer>(1u, loop);
+
+    std::atomic<int> ticks{0};
+    std::atomic<int64_t> lastNs{0};
+    const auto start = std::chrono::steady_clock::now();
+    timer->startPeriodic(10, [&ticks, &lastNs, start]() {
+        lastNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+        ++ticks;
+    });
+    for (int w = 0; w < 5000 && ticks.load() < 30; ++w) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const int counted = ticks.load();
+    const double tookMs = static_cast<double>(lastNs.load()) / 1e6;
+    timer->stop();
+
+    ASSERT_TRUE(counted >= 30);
+    // 30 ticks of 10 ms are 300 ms; the drift alone used to make it 465 ms on Windows.
+    EXPECT_TRUE(tookMs / counted < 12.5);
+    EXPECT_TRUE(tookMs / counted > 9.0);
+}
+
+// A timer removed or restarted while it is the head of the queue leaves the thread with a
+// wake-up for nothing: the timers behind it must still fire at their own time.
+TEST(Timer_Tests, RemovingTheHead_LeavesTheOthersOnTime)
+{
+    TimerLoop loop;
+    auto head = std::make_shared<Timer>(1u, loop);
+    auto next = std::make_shared<Timer>(2u, loop);
+
+    std::atomic<int> headFired{0};
+    std::atomic<int> nextFired{0};
+    head->start(30, [&headFired]() { ++headFired; });
+    next->start(80, [&nextFired]() { ++nextFired; });
+    head->stop();
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(55));
+    EXPECT_EQ(headFired.load(), 0);
+    EXPECT_EQ(nextFired.load(), 0); // not at the time of the removed head
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    EXPECT_EQ(nextFired.load(), 1);
 }

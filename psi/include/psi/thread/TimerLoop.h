@@ -2,9 +2,9 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -14,6 +14,17 @@
 
 namespace psi::thread {
 
+namespace detail {
+class TimedWaiter;
+}
+
+/**
+ * @brief The thread that fires the timers (Timer) given to it.
+ *
+ * All callbacks run on this one thread, one after another: a callback that takes long delays
+ * every other timer of the loop. A timer fires well under a millisecond after its time, on
+ * Windows too.
+ */
 class TimerLoop
 {
     using Func = std::function<void()>;
@@ -34,19 +45,24 @@ public:
 private:
     void trigger();
     void onThreadUpdate();
+    /// @brief Plan @p timer for @p tp (with m_mutex held).
+    void plan(std::shared_ptr<Timer> timer, TimePoint tp);
+    /// @brief Plan the next tick of a periodic timer that was due at @p due.
+    void addNextTick(std::shared_ptr<Timer> timer, TimePoint due, int milliseconds);
 
 private:
-    TimePoint m_tempExecutionTime;
-    TimePoint m_nextExecutionTime;
     std::map<TimePoint, std::vector<std::shared_ptr<Timer>>> m_queue;
     std::map<size_t, TimePoint> m_timersPlan;
 
     std::atomic<bool> m_isActive;
     std::mutex m_mutex;
-    std::condition_variable m_condition;
+    /// The sleep of the thread. Before m_thread: the thread uses it from its first moment.
+    std::unique_ptr<detail::TimedWaiter> m_waiter;
     std::thread m_thread;
 
     psi::comm::Subscription m_crashSub;
+
+    friend class Timer;
 };
 
 } // namespace psi::thread
